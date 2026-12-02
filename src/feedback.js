@@ -61,6 +61,8 @@ export function feedbackHandoff(ws) {
     "5. Before editing, propose a short plan per item and wait for the user's go-ahead.",
     "6. Do not push, open MRs, or post review comments without explicit permission.",
     "   If the user does not own this MR, draft review comments in a file for them instead of changing code.",
+    "7. After committing the updates, create a new ginmi workspace under `/tmp` with a follow-up review and open it with `ginmi open <workspace> --browser`.",
+    "   Include one card per addressed feedback item (summarizing the user's feedback and what changed), followed by new cards for any consequential issues or open choices in the new code.",
     "",
     `Full findings: \`${join(p.root, m.review)}\`.`,
     `Reference clone at the reviewed head (read-only, do not edit): \`${p.clone}\`.`,
