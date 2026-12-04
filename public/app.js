@@ -177,13 +177,18 @@ function decisionBar(item) {
   for (const [value, label] of [["accept", "Accept"], ["dismiss", "Dismiss"], ["defer", "Defer"]]) {
     bar.append(el("button", { type: "button", "data-field": "decision", "data-value": value, onclick: choose("decision", value) }, label));
   }
+  const ask = () => {
+    const section = items.get(item);
+    openDraft({ kind: "item", item, itemTitle: section.dataset.title }, section.querySelector("h3"));
+  };
+  bar.append(el("button", { type: "button", class: "ask-item", title: "Ask about this whole finding", onclick: ask }, "Ask"));
   return bar;
 }
 
 function applyDecisions() {
   for (const bar of document.querySelectorAll(".decision")) {
     const d = state.decisions[bar.dataset.item] ?? {};
-    for (const b of bar.querySelectorAll("button")) b.classList.toggle("on", d[b.dataset.field] === b.dataset.value);
+    for (const b of bar.querySelectorAll("button[data-field]")) b.classList.toggle("on", d[b.dataset.field] === b.dataset.value);
     const section = items.get(bar.dataset.item);
     for (const v of ["accept", "dismiss", "defer"]) section?.classList.toggle(`decided-${v}`, d.decision === v);
   }
@@ -272,6 +277,7 @@ function focusItemThreads(item) {
 // The block element a thread belongs under: the paragraph or list item holding its quote, or its diagram.
 function anchorBlock(t) {
   if (t.anchor.kind === "general") return null;
+  if (t.anchor.kind === "item") return items.get(t.anchor.item)?.querySelector("h3") ?? null;
   if (t.anchor.kind === "diagram") return document.querySelectorAll(".mermaid-wrap")[t.anchor.diagram] ?? items.get(t.anchor.item)?.querySelector("h3");
   const range = anchorRange(t);
   const start = range && (range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer.parentElement : range.startContainer);
@@ -394,7 +400,7 @@ function renderPopFoot() {
   input.disabled = t.status === "running";
   input.placeholder = t.status === "running" ? "Waiting for the answer…" : "Follow up… (⌘↵)";
   $("#pop-send").disabled = input.disabled;
-  const where = t.anchor.kind === "diagram" ? t.anchor.label : t.anchor.kind === "general" ? "whole review" : `“${t.anchor.quote}”`;
+  const where = anchorLabel(t.anchor);
   $("#pop-replying").textContent = openGroup.length > 1 ? `Replying to ${where}` : "";
 }
 
@@ -518,6 +524,9 @@ $("#review").addEventListener("click", (e) => {
 
 // ---------- Asking ----------
 
+const anchorLabel = (anchor) =>
+  anchor.kind === "diagram" ? `◇ ${anchor.label}` : anchor.kind === "general" ? "whole review" : anchor.kind === "item" ? "whole item" : `“${anchor.quote}”`;
+
 // The block a new question lines up with: the paragraph or list item holding the selection.
 const blockOf = (node) => (node.nodeType === Node.TEXT_NODE ? node.parentElement : node).closest("li, p, h1, h2, h3, h4, pre, blockquote, td, th");
 
@@ -535,7 +544,7 @@ function openDraft(anchor, anchorEl, range = null) {
 
 function renderDraft() {
   const { anchor } = draft;
-  const where = anchor.kind === "diagram" ? `◇ ${anchor.label}` : anchor.kind === "general" ? "whole review" : `“${anchor.quote}”`;
+  const where = anchorLabel(anchor);
   const card = el(
     "div",
     { class: "thread active draft" },
@@ -645,7 +654,7 @@ const itemOrder = (item) => [...items.keys()].indexOf(item);
 
 function renderThread(t) {
   const existing = document.querySelector(`.thread[data-thread="${t.id}"]`);
-  const where = t.anchor.kind === "diagram" ? `◇ ${t.anchor.label}` : t.anchor.kind === "general" ? "whole review" : `“${t.anchor.quote}”`;
+  const where = anchorLabel(t.anchor);
   const card = el("div", { class: `thread${activeThread === t.id ? " active" : ""}`, "data-thread": t.id });
   const del = el("button", { type: "button", class: "thread-delete", title: "Delete this thread" }, "Delete");
   del.addEventListener("click", async (e) => {

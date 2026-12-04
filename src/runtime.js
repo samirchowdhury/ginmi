@@ -20,7 +20,7 @@ const textOf = (content) =>
   typeof content === "string" ? content : content.filter((c) => c.type === "text").map((c) => c.text).join("");
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + " …" : s);
 const describeAnchor = (a) =>
-  a.kind === "diagram" ? `diagram node "${a.label}"` : a.kind === "general" ? "the whole review" : `"${clip(a.quote, 200)}"`;
+  a.kind === "diagram" ? `diagram node "${a.label}"` : a.kind === "general" ? "the whole review" : a.kind === "item" ? "the whole item" : `"${clip(a.quote, 200)}"`;
 
 // One pi RPC subprocess, sandboxed so it cannot write to the workspace or the source repo.
 class PiProcess {
@@ -265,6 +265,8 @@ export class Runtime {
         ? `Anchor: item ${anchor.item}, diagram node "${anchor.label}" (id ${anchor.node}).`
         : anchor.kind === "general"
           ? "Anchor: the review as a whole."
+          : anchor.kind === "item"
+            ? `Anchor: item ${anchor.item}${anchor.itemTitle ? ` ("${anchor.itemTitle}")` : ""}, the whole finding.`
           : `Anchor: item ${anchor.item}${anchor.itemTitle ? ` ("${anchor.itemTitle}")` : ""}, selected text:\n> ${anchor.quote.replace(/\n/g, "\n> ")}`;
     return `${where}\n\nQuestion: ${question}`;
   }

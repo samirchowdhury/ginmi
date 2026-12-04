@@ -70,7 +70,7 @@ export function feedbackHandoff(ws) {
   ];
 
   const where = (t) =>
-    t.kind === "diagram" ? `diagram node "${t.label}"` : t.kind === "general" ? "the review as a whole" : `"${t.quote.trim().replace(/\s+/g, " ").slice(0, 120)}"`;
+    t.kind === "diagram" ? `diagram node "${t.label}"` : t.kind === "general" ? "the review as a whole" : t.kind === "item" ? "the whole item" : `"${t.quote.trim().replace(/\s+/g, " ").slice(0, 120)}"`;
   if (todos.length) {
     lines.push("## TODOs", "");
     todos.forEach((x, i) => {
@@ -82,7 +82,7 @@ export function feedbackHandoff(ws) {
   const renderThreads = (ts) => {
     for (const t of ts) {
       const where =
-        t.kind === "diagram" ? `On diagram node "${t.label}":` : t.kind === "general" ? "On the review as a whole:" : `On the text:\n> ${quote(t.quote)}`;
+        t.kind === "diagram" ? `On diagram node "${t.label}":` : t.kind === "general" ? "On the review as a whole:" : t.kind === "item" ? "On the whole item:" : `On the text:\n> ${quote(t.quote)}`;
       lines.push(`#### Thread ${t.thread}`, "", where, "");
       for (const x of exchanges(join(p.threads, `${t.thread}.jsonl`), t.question)) {
         lines.push("**User:**", "", `> ${quote(x.question)}`, "", "**Answer:**", "", x.answer.trim() || "(no answer)", "");
