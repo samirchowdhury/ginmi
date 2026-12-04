@@ -139,3 +139,7 @@ body.resizing { cursor: ew-resize; user-select: none; }
 .todo-text > :last-child { margin-bottom: 0.1em; }
 .todo-edit { width: 100%; margin-top: 0.4em; font: inherit; line-height: 1.45; color: var(--fg); background: var(--bg); padding: 0.4em; border: 1px solid var(--line); border-radius: 6px; resize: none; min-height: 3em; }
 .decision .ask-item { margin-left: 0.8em; }
+pre { position: relative; }
+.copy-code { position: absolute; top: 0.4em; right: 0.4em; font-size: 0.78em; padding: 0.1em 0.6em; opacity: 0; transition: opacity 0.15s; }
+pre:hover .copy-code, .copy-code:focus { opacity: 1; }
+.bubble { flex: none; white-space: nowrap; align-self: center; }

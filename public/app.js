@@ -70,6 +70,20 @@ function linkSources(root, item) {
   }
 }
 
+// Hover-revealed "Copy" button on code blocks (not Mermaid diagrams).
+function addCopyButtons(root) {
+  for (const pre of root.querySelectorAll("pre:not(.mermaid)")) {
+    const code = pre.querySelector("code") ?? pre;
+    const button = el("button", { type: "button", class: "copy-code" }, "Copy");
+    button.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = "Copied ✓";
+      setTimeout(() => (button.textContent = "Copy"), 1200);
+    });
+    pre.append(button);
+  }
+}
+
 // ---------- Review rendering ----------
 
 const ITEM_HEADING = /^(\d+[a-z]?)\.\s+(.*)$/;
@@ -124,6 +138,7 @@ function renderReview() {
     items.set(item, section);
   }
   linkSources(root, "general");
+  addCopyButtons(root);
   applyDecisions();
 }
 
@@ -624,6 +639,7 @@ function renderMessage(m) {
     const body = el("div");
     body.innerHTML = md.render(m.text);
     linkSources(body, "thread");
+    addCopyButtons(body);
     div.append(body);
   }
   if (m.error) div.append(el("div", { class: "msg error" }, m.error));
