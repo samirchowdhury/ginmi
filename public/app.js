@@ -133,7 +133,6 @@ function renderReview() {
       details.addEventListener("toggle", () => telemetry("details_toggle", { item, open: details.open }));
       hr.replaceWith(decisionBar(item), details);
     } else section.append(decisionBar(item));
-    h3.append(el("span", { class: "badge", onclick: () => focusItemThreads(item) }));
     linkSources(section, item);
     items.set(item, section);
   }
@@ -216,7 +215,7 @@ function applyDecisions() {
 // Find quote inside root, ignoring whitespace differences between the selection and the DOM text.
 function findRange(root, quote) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (n.parentElement.closest(".decision, .badge, .bubble, svg, .mermaid-wrap") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    acceptNode: (n) => (n.parentElement.closest(".decision, .bubble, svg, .mermaid-wrap") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
   });
   let norm = "";
   const map = [];
@@ -254,10 +253,6 @@ function refreshHighlights() {
   const active = draft?.range ?? (activeThread && anchorRange(threads.get(activeThread)));
   if (active) CSS.highlights.set("ginmi-active", new Highlight(active));
   else CSS.highlights.delete("ginmi-active");
-  for (const [item, section] of items) {
-    const n = [...threads.values()].filter((t) => t.anchor.item === item).length;
-    section.querySelector(".badge").textContent = n ? `💬 ${n}` : "";
-  }
   markDiagramAnchors();
 }
 
@@ -275,16 +270,6 @@ function setActive(tid) {
   activeThread = tid;
   for (const card of document.querySelectorAll(".thread")) card.classList.toggle("active", card.dataset.thread === tid);
   refreshHighlights();
-}
-
-function focusItemThreads(item) {
-  const ofItem = [...threads.values()].filter((t) => t.anchor.item === item);
-  if (!ofItem.length) return;
-  const details = anchorBlock(ofItem[0])?.closest("details");
-  if (details) details.open = true;
-  openGroup = [ofItem[0].id];
-  layoutThreads();
-  bringAnchorUp();
 }
 
 // ---------- Thread placement ----------
@@ -351,6 +336,7 @@ const queuePosition = () => {
 window.addEventListener("resize", queuePosition);
 window.addEventListener("scroll", queuePosition, { passive: true });
 document.addEventListener("toggle", queuePosition, true);
+document.addEventListener("toggle", (e) => e.target.closest?.(".item") && threads.size && layoutBubblesOnly(), true);
 
 // 2: when a thread opens, scroll its passage near the top so the popover gets most of the screen height.
 function bringAnchorUp() {
@@ -477,15 +463,28 @@ function layoutThreads() {
 
   const groups = new Map(); // block (or null for general) -> threads
   for (const t of sorted) {
-    const block = anchorBlock(t);
+    const anchored = anchorBlock(t);
+    const closed = anchored?.closest("details:not([open])");
+    const block = closed ? closed.querySelector(":scope > summary") : anchored;
     groups.set(block, [...(groups.get(block) ?? []), t]);
   }
   for (const [block, group] of groups) {
     const ids = group.map((t) => t.id);
     const open = ids.some((tid) => openGroup.includes(tid));
+    const inSummary = block?.tagName === "SUMMARY";
+    const onClick = (e) => {
+      e.stopPropagation();
+      if (!inSummary) return toggleThreads(ids);
+      // A bubble on a collapsed Details line: expand it (not the summary's own toggle), then open the first thread.
+      e.preventDefault();
+      block.parentElement.open = true;
+      openGroup = [ids[0]];
+      layoutThreads();
+      bringAnchorUp();
+    };
     const bubble = el(
       "button",
-      { type: "button", class: `bubble${open ? " open" : ""}`, title: open ? "Hide thread" : "Show thread", onclick: (e) => (e.stopPropagation(), toggleThreads(ids)) },
+      { type: "button", class: `bubble${open ? " open" : ""}`, title: inSummary ? "Show threads inside Details" : open ? "Hide thread" : "Show thread", onclick: onClick },
       `💬 ${group.length}${group.some((t) => todosOf(t.id).length) ? " · TODO" : ""}`,
     );
     let anchorEl = block;

@@ -52,7 +52,7 @@ body.resizing { cursor: ew-resize; user-select: none; }
 
 .item { scroll-margin-top: 60px; margin: 1.5em 0; padding: 0.2em 1.2em 0.8em; border: 1px solid var(--line); border-radius: 8px; }
 .item h3 { display: flex; gap: 0.5em; align-items: baseline; }
-.item h3 .badge { margin-left: auto; font-size: 0.75em; font-weight: normal; color: var(--accent); cursor: pointer; white-space: nowrap; }
+.item h3 .bubble { margin-left: auto; }
 .item ul.opener { list-style: none; padding-left: 0; }
 .item ul.opener li { margin: 0.35em 0; }
 .item details { margin-top: 0.6em; }
