@@ -3,8 +3,8 @@
 
 const id = location.pathname.split("/").filter(Boolean)[1];
 const api = (path) => `/api/r/${id}/${path}`;
-const post = (path, body) =>
-  fetch(api(path), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(async (r) => {
+const post = (path, body, signal) =>
+  fetch(api(path), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal }).then(async (r) => {
     const data = await r.json();
     if (!r.ok) throw new Error(data.error);
     return data;
@@ -387,35 +387,56 @@ for (const handle of document.querySelectorAll("#margin-pop .pop-resize")) {
 // Boxes are kept outside the cards' re-renders, so typed text survives streaming and TODO updates.
 const composers = new Map(); // thread id, or "draft" -> { box, input, send }
 
+// Questions and TODOs fail visibly instead of waiting forever, e.g. when the browser has no free connection to the server.
+// Asking waits for the agent to warm up, so there is no time limit while it does.
+const SEND_TIMEOUT_MS = 15_000;
+function postAccepted(path, body) {
+  if (baseStatus === "warming") return post(path, body);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), SEND_TIMEOUT_MS);
+  return post(path, body, ctl.signal)
+    .catch((err) => {
+      throw ctl.signal.aborted ? new Error(`the ginmi server did not respond within ${SEND_TIMEOUT_MS / 1000} s`) : err;
+    })
+    .finally(() => clearTimeout(timer));
+}
+
+// The text stays in the box, disabled, until the server accepts it; on failure it stays there with the error.
 function composer(key, { placeholder, onSend, onTodo }) {
   if (composers.has(key)) return composers.get(key);
   const input = el("textarea", { class: "reply-input", rows: 2, placeholder });
   const send = el("button", { type: "button" }, "Send");
   const todo = el("button", { type: "button", class: "reply-todo", title: "Save for the agent that works on the feedback; no answer is generated" }, "Save as TODO");
-  const take = () => {
+  const status = el("div", { class: "reply-status hint" });
+  const submit = async (handler, label) => {
     const text = input.value.trim();
-    if (text) {
+    if (input.disabled || !text) return;
+    input.disabled = send.disabled = todo.disabled = true;
+    status.className = "reply-status hint";
+    status.textContent = label;
+    try {
+      await handler(text);
       input.value = "";
       autosizeInput(input);
+      status.textContent = "";
+      todo.disabled = false;
+      // A follow-up leaves the box disabled until the answer finishes; renderThread re-enables it.
+      if (handler === onTodo) input.disabled = send.disabled = false;
+    } catch (err) {
+      status.className = "reply-status error";
+      status.textContent = `Not sent: ${err.message}. Your text is still here; try again.`;
+      input.disabled = send.disabled = todo.disabled = false;
     }
-    return text;
-  };
-  const sendNow = () => {
-    if (input.disabled) return;
-    const text = take();
-    if (text) onSend(text);
   };
   input.addEventListener("input", () => autosizeInput(input));
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendNow();
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(onSend, "Sending…");
     if (e.key === "Escape") $("#pop-close").click();
   });
-  send.addEventListener("click", sendNow);
-  todo.addEventListener("click", () => {
-    const text = take();
-    if (text) onTodo(text);
-  });
-  const c = { box: el("div", { class: "follow" }, input, el("div", { class: "foot-buttons" }, todo, send)), input, send };
+  send.addEventListener("click", () => submit(onSend, "Sending…"));
+  todo.addEventListener("click", () => submit(onTodo, "Saving…"));
+  const box = el("div", { class: "reply" }, status, el("div", { class: "follow" }, input, el("div", { class: "foot-buttons" }, todo, send)));
+  const c = { box, input, send };
   composers.set(key, c);
   return c;
 }
@@ -427,7 +448,7 @@ function threadComposer(t) {
     placeholder: "Follow up… (⌘↵)",
     // Look the thread up at send time: reloads replace the thread object.
     onSend: (text) => sendFollowUp(threads.get(t.id), text).then(() => scrollToBox(c)),
-    onTodo: (text) => post(`threads/${t.id}/todos`, { text }).then(() => scrollToBox(c)),
+    onTodo: (text) => postAccepted(`threads/${t.id}/todos`, { text }).then(() => scrollToBox(c)),
   });
   if (!c.wired) {
     c.wired = true;
@@ -436,16 +457,13 @@ function threadComposer(t) {
   return c;
 }
 
+// The question joins the thread once the server has accepted it; the answer then streams in below it.
 async function sendFollowUp(t, text) {
+  await postAccepted(`threads/${t.id}/messages`, { text });
   t.messages.push({ role: "user", text });
   t.status = "running";
   t.error = null;
   renderThread(t);
-  await post(`threads/${t.id}/messages`, { text }).catch((err) => {
-    t.status = "idle";
-    t.error = err.message;
-    renderThread(t);
-  });
 }
 
 // The reply box grows with its text, up to 40% of the window, then scrolls.
@@ -565,7 +583,7 @@ function renderDraft() {
       placeholder: "Ask a question about this… (⌘↵)",
       onSend: askDraft,
       // This creates the thread holding just the TODO, without asking the model.
-      onTodo: (text) => post("threads", { anchor, todo: text }),
+      onTodo: (text) => postAccepted("threads", { anchor, todo: text }),
     }).box,
   );
   $("#margin-pop .pop-cards").append(card);
@@ -575,19 +593,8 @@ function renderDraft() {
 }
 
 async function askDraft(question) {
-  if (!draft) return;
-  const { anchor } = draft;
-  const c = composers.get("draft");
-  c.input.disabled = c.send.disabled = true;
   window.getSelection().removeAllRanges();
-  try {
-    await post("threads", { anchor, question });
-  } catch (err) {
-    c.input.value = question;
-    autosizeInput(c.input);
-    c.input.disabled = c.send.disabled = false;
-    alert(`Could not start thread: ${err.message}`);
-  }
+  await postAccepted("threads", { anchor: draft.anchor, question });
 }
 
 document.addEventListener("mouseup", (e) => {
@@ -713,6 +720,20 @@ function redrawStreaming(t) {
   s.el.replaceChildren(renderMessage({ role: "assistant", text: s.text, tools: s.tools, streaming: true }));
 }
 
+// On every stream (re)connect, reload state so events missed while disconnected are not lost.
+async function resync() {
+  const fresh = await fetch(api("state")).then((r) => r.json());
+  setBaseStatus(fresh.base);
+  state.todos = fresh.todos;
+  renderTodoCount();
+  for (const tid of threads.keys()) if (!fresh.threads.some((t) => t.id === tid)) threads.delete(tid);
+  // Keep a running thread's partial answer; the full answer reloads when it finishes.
+  for (const t of fresh.threads) threads.set(t.id, { ...t, streaming: threads.get(t.id)?.streaming ?? null });
+  openGroup = openGroup.filter((tid) => threads.has(tid));
+  refreshHighlights();
+  layoutBubblesOnly();
+}
+
 async function reloadThread(tid) {
   const fresh = await fetch(api("state")).then((r) => r.json());
   const t = fresh.threads.find((x) => x.id === tid);
@@ -774,7 +795,9 @@ function onEvent(ev) {
   }
 }
 
+let baseStatus = null;
 function setBaseStatus(base) {
+  baseStatus = base.status;
   const s = $("#base-status");
   s.className = base.status === "error" ? "error" : "";
   s.textContent = base.status === "warming" ? "Warming up the agent…" : base.status === "error" ? `Agent error: ${base.error}` : "";
@@ -918,8 +941,13 @@ async function main() {
   layoutThreads();
   await renderDiagrams().catch((e) => console.error("mermaid", e));
 
-  const events = new EventSource(api("events"));
-  events.onmessage = (e) => onEvent(JSON.parse(e.data));
+  // Live updates come through a SharedWorker so all ginmi tabs share one connection; see events-worker.js.
+  const events = new SharedWorker("/static/events-worker.js");
+  events.port.onmessage = ({ data }) => (data.type === "stream_open" ? resync() : onEvent(data));
+  const subscribe = () => events.port.postMessage({ type: "subscribe", review: id });
+  subscribe();
+  window.addEventListener("pagehide", () => events.port.postMessage({ type: "unsubscribe" }));
+  window.addEventListener("pageshow", (e) => e.persisted && subscribe());
 
   telemetry("page_open", { items: items.size, threads: threads.size });
   document.addEventListener("visibilitychange", () => telemetry(document.hidden ? "page_hidden" : "page_visible"));

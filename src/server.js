@@ -33,11 +33,19 @@ export const readRegistry = () => (existsSync(REGISTRY) ? JSON.parse(readFileSyn
 
 const runtimes = new Map();
 const RUNNING_VERSION = codeVersion();
+// One SSE stream carries every review's events, tagged with the review id, so the browser holds one
+// long-lived connection however many ginmi tabs are open (Chrome allows only 6 per host).
+const streams = new Set();
+const sse = (ev) => `data: ${JSON.stringify(ev)}\n\n`;
 function runtime(id) {
   if (!runtimes.has(id)) {
     const ws = readRegistry()[id];
     if (!ws) return null;
-    runtimes.set(id, new Runtime(prepareWorkspace(ws)));
+    const rt = new Runtime(prepareWorkspace(ws));
+    rt.subscribe((ev) => {
+      for (const res of streams) res.write(sse({ ...ev, review: id }));
+    });
+    runtimes.set(id, rt);
   }
   return runtimes.get(id);
 }
@@ -67,6 +75,18 @@ async function route(req, res) {
   if (url.pathname === "/favicon.ico") return res.writeHead(204).end();
   if (parts[0] === "static" && parts.length === 2) return sendFile(res, join(PUBLIC, normalize(parts[1])));
   if (parts[0] === "vendor" && VENDOR[parts[1]]) return sendFile(res, join(ROOT, VENDOR[parts[1]]));
+  if (req.method === "GET" && url.pathname === "/api/events") {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+    res.write(": connected\n\n");
+    for (const [id, rt] of runtimes) res.write(sse({ type: "base_status", ...rt.base, review: id }));
+    streams.add(res);
+    const heartbeat = setInterval(() => res.write(": ping\n\n"), 25_000);
+    req.on("close", () => {
+      streams.delete(res);
+      clearInterval(heartbeat);
+    });
+    return;
+  }
   if (parts[0] === "r" && parts.length === 2) {
     if (!url.pathname.endsWith("/")) {
       res.writeHead(302, { location: url.pathname + "/" });
@@ -82,18 +102,6 @@ async function route(req, res) {
 
   if (req.method === "GET" && resource === "state") return json(res, 200, rt.state());
   if (req.method === "GET" && resource === "worktrees") return json(res, 200, { worktrees: rt.worktrees() });
-  if (req.method === "GET" && resource === "events") {
-    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-    res.write(": connected\n\n");
-    res.write(`data: ${JSON.stringify({ type: "base_status", ...rt.base })}\n\n`);
-    const unsubscribe = rt.subscribe((ev) => res.write(`data: ${JSON.stringify(ev)}\n\n`));
-    const heartbeat = setInterval(() => res.write(": ping\n\n"), 25_000);
-    req.on("close", () => {
-      unsubscribe();
-      clearInterval(heartbeat);
-    });
-    return;
-  }
   if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
 
   const body = await readBody(req);

@@ -133,6 +133,11 @@ A normal scrolling page with a fixed template, not per-review generated HTML.
 - Decision buttons per item (accept / dismiss / defer), stored in the workspace.
 - Each anchored passage gets a 💬 bubble; clicking it (or the highlighted text) opens the thread in a popover beside the passage, sized to the viewport, with streaming answers. Each thread card ends with its own reply box, so every thread on a passage can be answered directly. The review text never reflows.
 - Mermaid diagrams with zoom and pan (`svg-pan-zoom`); clicking a node starts a thread anchored to that node ID and label.
+- Live updates arrive over one server-sent events (SSE) stream, `/api/events`, carrying every review's events tagged with its review ID.
+  A SharedWorker owns that stream and forwards each tab only its review's events, so the browser holds one long-lived connection however many tabs are open; Chrome allows only 6 per host, and a tab per stream would leave new requests queued indefinitely.
+  On every (re)connect, each tab reloads its state so events missed while disconnected are not lost.
+- A question or TODO stays in its reply box until the server accepts it.
+  If the server has not responded within 15 s (no limit while the agent warms up), the box shows an error and keeps the text.
 
 ## Persistence
 
