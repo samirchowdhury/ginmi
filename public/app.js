@@ -383,26 +383,57 @@ for (const handle of document.querySelectorAll("#margin-pop .pop-resize")) {
   });
 }
 
-// 3: the follow-up box is pinned to the popover's bottom and replies to the active thread.
-const popTarget = () => threads.get(openGroup.includes(activeThread) ? activeThread : openGroup.at(-1));
+// 3: every card in the popover ends with its own reply box, so each thread on a passage can be answered directly.
+// Boxes are kept outside the cards' re-renders, so typed text survives streaming and TODO updates.
+const composers = new Map(); // thread id, or "draft" -> { box, input, send }
 
-function renderPopFoot() {
-  const t = popTarget();
-  const foot = $("#margin-pop .pop-foot");
-  const input = $("#pop-input");
-  foot.hidden = !t && !draft;
-  if (draft) {
-    input.disabled = $("#pop-send").disabled = false;
-    input.placeholder = "Ask a question about this… (⌘↵)";
-    $("#pop-replying").textContent = "";
-    return;
+function composer(key, { placeholder, onSend, onTodo }) {
+  if (composers.has(key)) return composers.get(key);
+  const input = el("textarea", { class: "reply-input", rows: 2, placeholder });
+  const send = el("button", { type: "button" }, "Send");
+  const todo = el("button", { type: "button", class: "reply-todo", title: "Save for the agent that works on the feedback; no answer is generated" }, "Save as TODO");
+  const take = () => {
+    const text = input.value.trim();
+    if (text) {
+      input.value = "";
+      autosizeInput(input);
+    }
+    return text;
+  };
+  const sendNow = () => {
+    if (input.disabled) return;
+    const text = take();
+    if (text) onSend(text);
+  };
+  input.addEventListener("input", () => autosizeInput(input));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendNow();
+    if (e.key === "Escape") $("#pop-close").click();
+  });
+  send.addEventListener("click", sendNow);
+  todo.addEventListener("click", () => {
+    const text = take();
+    if (text) onTodo(text);
+  });
+  const c = { box: el("div", { class: "follow" }, input, el("div", { class: "foot-buttons" }, todo, send)), input, send };
+  composers.set(key, c);
+  return c;
+}
+
+const scrollToBox = (c) => c.box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+
+function threadComposer(t) {
+  const c = composer(t.id, {
+    placeholder: "Follow up… (⌘↵)",
+    // Look the thread up at send time: reloads replace the thread object.
+    onSend: (text) => sendFollowUp(threads.get(t.id), text).then(() => scrollToBox(c)),
+    onTodo: (text) => post(`threads/${t.id}/todos`, { text }).then(() => scrollToBox(c)),
+  });
+  if (!c.wired) {
+    c.wired = true;
+    c.input.addEventListener("focus", () => setActive(t.id));
   }
-  if (!t) return;
-  input.disabled = t.status === "running";
-  input.placeholder = t.status === "running" ? "Waiting for the answer…" : "Follow up… (⌘↵)";
-  $("#pop-send").disabled = input.disabled;
-  const where = anchorLabel(t.anchor);
-  $("#pop-replying").textContent = openGroup.length > 1 ? `Replying to ${where}` : "";
+  return c;
 }
 
 async function sendFollowUp(t, text) {
@@ -417,42 +448,11 @@ async function sendFollowUp(t, text) {
   });
 }
 
-const sendFromPop = () => {
-  if (draft) return askDraft();
-  const t = popTarget();
-  const text = $("#pop-input").value.trim();
-  if (!t || !text || t.status === "running") return;
-  $("#pop-input").value = "";
-  autosizeInput();
-  sendFollowUp(t, text).then(() => {
-    const cards = $("#margin-pop .pop-cards");
-    cards.scrollTop = cards.scrollHeight;
-  });
-};
 // The reply box grows with its text, up to 40% of the window, then scrolls.
-function autosizeInput() {
-  const input = $("#pop-input");
+function autosizeInput(input) {
   input.style.height = "auto";
   input.style.height = `${Math.min(input.scrollHeight + 2, window.innerHeight * 0.4)}px`;
 }
-$("#pop-input").addEventListener("input", autosizeInput);
-$("#pop-send").addEventListener("click", sendFromPop);
-$("#pop-todo").addEventListener("click", async () => {
-  const t = popTarget();
-  const text = $("#pop-input").value.trim();
-  if (!text || (!t && !draft)) return;
-  // From a draft, this creates the thread holding just the TODO, without asking the model.
-  if (draft) await post("threads", { anchor: draft.anchor, todo: text });
-  else await post(`threads/${t.id}/todos`, { text });
-  $("#pop-input").value = "";
-  autosizeInput();
-  const cards = $("#margin-pop .pop-cards");
-  cards.scrollTop = cards.scrollHeight;
-});
-$("#pop-input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendFromPop();
-  if (e.key === "Escape") $("#pop-close").click();
-});
 
 // Rebuild the comment bubbles and the popover's contents.
 function layoutThreads() {
@@ -507,7 +507,6 @@ function layoutThreads() {
   if (draft && !openGroup.length) renderDraft();
   setActive(openGroup.at(-1) ?? null);
   positionPopover();
-  renderPopFoot();
 }
 
 function placeCard(t, card) {
@@ -517,8 +516,7 @@ function placeCard(t, card) {
 $("#pop-close").addEventListener("click", () => {
   openGroup = [];
   draft = null;
-  $("#pop-input").value = "";
-  autosizeInput();
+  composers.delete("draft");
   layoutThreads();
 });
 document.addEventListener("keydown", (e) => {
@@ -549,11 +547,10 @@ function openDraft(anchor, anchorEl, range = null) {
   $("#ask-button").hidden = true;
   openGroup = [];
   draft = { anchor, anchorEl: anchorEl ?? $("#review h1") ?? $("#review"), range };
-  $("#pop-input").value = "";
-  autosizeInput();
+  composers.delete("draft");
   layoutThreads();
   bringAnchorUp();
-  $("#pop-input").focus({ preventScroll: true });
+  composers.get("draft").input.focus({ preventScroll: true });
 }
 
 function renderDraft() {
@@ -564,6 +561,12 @@ function renderDraft() {
     { class: "thread active draft" },
     el("div", { class: "thread-head", title: where }, el("span", {}, anchor.item === "general" ? "General" : `Item ${anchor.item}`), el("span", { class: "quote" }, where)),
     el("div", { class: "thread-body" }, el("p", { class: "hint" }, "Ask a question below (⌘↵), or save it as a TODO for the handoff.")),
+    composer("draft", {
+      placeholder: "Ask a question about this… (⌘↵)",
+      onSend: askDraft,
+      // This creates the thread holding just the TODO, without asking the model.
+      onTodo: (text) => post("threads", { anchor, todo: text }),
+    }).box,
   );
   $("#margin-pop .pop-cards").append(card);
   openAnchorEl = draft.anchorEl;
@@ -571,20 +574,18 @@ function renderDraft() {
   $("#margin-pop").hidden = false;
 }
 
-async function askDraft() {
-  const question = $("#pop-input").value.trim();
-  if (!question || !draft) return;
+async function askDraft(question) {
+  if (!draft) return;
   const { anchor } = draft;
-  $("#pop-input").value = "";
-  autosizeInput();
-  $("#pop-input").disabled = $("#pop-send").disabled = true;
+  const c = composers.get("draft");
+  c.input.disabled = c.send.disabled = true;
   window.getSelection().removeAllRanges();
   try {
     await post("threads", { anchor, question });
   } catch (err) {
-    $("#pop-input").value = question;
-    autosizeInput();
-    $("#pop-input").disabled = $("#pop-send").disabled = false;
+    c.input.value = question;
+    autosizeInput(c.input);
+    c.input.disabled = c.send.disabled = false;
     alert(`Could not start thread: ${err.message}`);
   }
 }
@@ -678,11 +679,7 @@ function renderThread(t) {
     await post(`threads/${t.id}/delete`, {}).catch((err) => alert(`Could not delete thread: ${err.message}`));
   });
   const head = el("div", { class: "thread-head", title: where }, el("span", {}, t.anchor.item === "general" ? "General" : `Item ${t.anchor.item}`), el("span", { class: "quote" }, where), del);
-  // With several threads on one passage, clicking a header picks which one the reply box answers.
-  head.addEventListener("click", () => {
-    setActive(t.id);
-    renderPopFoot();
-  });
+  head.addEventListener("click", () => setActive(t.id));
   const body = el("div", { class: "thread-body" }, ...mergeToolSteps(t.messages).map(renderMessage));
   if (t.streaming) body.append(t.streaming.el);
   for (const todo of todosOf(t.id)) body.append(todoCard(todo));
@@ -691,10 +688,17 @@ function renderThread(t) {
   } else {
     if (t.error) body.append(el("div", { class: "msg error" }, t.error));
   }
-  card.append(head, body);
-  if (existing) existing.replaceWith(card);
-  else placeCard(t, card);
-  if (openGroup.includes(t.id)) renderPopFoot();
+  const reply = threadComposer(t);
+  reply.input.disabled = reply.send.disabled = t.status === "running";
+  reply.input.placeholder = t.status === "running" ? "Waiting for the answer…" : "Follow up… (⌘↵)";
+  // Swap only the header and body of a shown card, so a focused reply box isn't detached.
+  if (existing) {
+    existing.querySelector(".thread-head").replaceWith(head);
+    existing.querySelector(".thread-body").replaceWith(body);
+    return;
+  }
+  card.append(head, body, reply.box);
+  placeCard(t, card);
 }
 
 function streamingMessage(t) {
@@ -724,6 +728,7 @@ function onEvent(ev) {
     threads.set(ev.thread.id, ev.thread);
     openGroup = [ev.thread.id];
     draft = null;
+    composers.delete("draft");
     refreshHighlights();
     layoutThreads();
     bringAnchorUp();
@@ -740,6 +745,7 @@ function onEvent(ev) {
     threads.delete(ev.thread);
     openGroup = openGroup.filter((tid) => tid !== ev.thread);
     if (activeThread === ev.thread) activeThread = null;
+    composers.delete(ev.thread);
     layoutThreads();
     return;
   }
