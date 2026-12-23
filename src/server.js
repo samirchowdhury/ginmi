@@ -18,7 +18,7 @@ const VENDOR = {
   "mermaid.js": "node_modules/mermaid/dist/mermaid.min.js",
   "svg-pan-zoom.js": "node_modules/svg-pan-zoom/dist/svg-pan-zoom.min.js",
 };
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 
 // Changes whenever ginmi's own code changes, so `ginmi open` can restart a stale server.
 export function codeVersion() {
@@ -101,16 +101,18 @@ async function route(req, res) {
   const [, , , resource, tid, action] = parts;
 
   if (req.method === "GET" && resource === "state") return json(res, 200, rt.state());
+  // Pasted images, by file name only (no paths).
+  if (req.method === "GET" && resource === "images" && /^[\w-]+\.(png|jpg|gif|webp)$/.test(tid ?? "")) return sendFile(res, join(rt.p.images, tid));
   if (req.method === "GET" && resource === "worktrees") return json(res, 200, { worktrees: rt.worktrees() });
   if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
 
   const body = await readBody(req);
-  if (resource === "threads" && !tid) return json(res, 200, { thread: await rt.createThread(body.anchor, body.question, { todo: body.todo }) });
+  if (resource === "threads" && !tid) return json(res, 200, { thread: await rt.createThread(body.anchor, body.question, { todo: body.todo, images: body.images }) });
   if (resource === "threads" && action === "messages") {
-    await rt.followUp(tid, body.text);
+    await rt.followUp(tid, body.text, body.images);
     return json(res, 200, { ok: true });
   }
-  if (resource === "threads" && action === "todos") return json(res, 200, rt.addTodo(tid, body.text));
+  if (resource === "threads" && action === "todos") return json(res, 200, rt.addTodo(tid, body.text, body.images));
   if (resource === "todos" && action === "delete") {
     rt.deleteTodo(tid);
     return json(res, 200, { ok: true });

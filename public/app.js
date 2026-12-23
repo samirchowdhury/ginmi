@@ -401,22 +401,54 @@ function postAccepted(path, body) {
     .finally(() => clearTimeout(timer));
 }
 
-// The text stays in the box, disabled, until the server accepts it; on failure it stays there with the error.
+// Pasted screenshots attach to the message as base64; the server saves them and passes them to pi.
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const readImage = (file) =>
+  new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ mimeType: file.type, data: reader.result.split(",")[1], url: reader.result });
+    reader.readAsDataURL(file);
+  });
+const imageSrc = (name) => (name.startsWith("data:") ? name : api(`images/${name}`));
+// Thumbnails; a saved image opens full size in a new tab.
+const imageStrip = (names) =>
+  names?.length
+    ? el("div", { class: "msg-images" }, ...names.map((n) => (n.startsWith("data:") ? el("img", { src: n }) : el("a", { href: imageSrc(n), target: "_blank" }, el("img", { src: imageSrc(n) })))))
+    : null;
+
+// The text and images stay in the box, disabled, until the server accepts them; on failure they stay there with the error.
 function composer(key, { placeholder, onSend, onTodo }) {
   if (composers.has(key)) return composers.get(key);
   const input = el("textarea", { class: "reply-input", rows: 2, placeholder });
+  let images = [];
+  const strip = el("div", { class: "reply-images" });
+  const renderStrip = () =>
+    strip.replaceChildren(
+      ...images.map((img) =>
+        el("span", { class: "reply-image" }, el("img", { src: img.url }), el("button", { type: "button", title: "Remove image", onclick: () => ((images = images.filter((x) => x !== img)), renderStrip()) }, "×")),
+      ),
+    );
+  input.addEventListener("paste", async (e) => {
+    const files = [...e.clipboardData.files].filter((f) => IMAGE_TYPES.includes(f.type));
+    if (!files.length) return;
+    e.preventDefault();
+    images = [...images, ...(await Promise.all(files.map(readImage)))];
+    renderStrip();
+  });
   const send = el("button", { type: "button" }, "Send");
   const todo = el("button", { type: "button", class: "reply-todo", title: "Save for the agent that works on the feedback; no answer is generated" }, "Save as TODO");
   const status = el("div", { class: "reply-status hint" });
   const submit = async (handler, label) => {
     const text = input.value.trim();
-    if (input.disabled || !text) return;
+    if (input.disabled || (!text && !images.length)) return;
     input.disabled = send.disabled = todo.disabled = true;
     status.className = "reply-status hint";
     status.textContent = label;
     try {
-      await handler(text);
+      await handler(text, images.map(({ data, mimeType }) => ({ data, mimeType })), images.map((img) => img.url));
       input.value = "";
+      images = [];
+      renderStrip();
       autosizeInput(input);
       status.textContent = "";
       todo.disabled = false;
@@ -424,7 +456,7 @@ function composer(key, { placeholder, onSend, onTodo }) {
       if (handler === onTodo) input.disabled = send.disabled = false;
     } catch (err) {
       status.className = "reply-status error";
-      status.textContent = `Not sent: ${err.message}. Your text is still here; try again.`;
+      status.textContent = `Not sent: ${err.message}. Your message is still here; try again.`;
       input.disabled = send.disabled = todo.disabled = false;
     }
   };
@@ -435,7 +467,7 @@ function composer(key, { placeholder, onSend, onTodo }) {
   });
   send.addEventListener("click", () => submit(onSend, "Sending…"));
   todo.addEventListener("click", () => submit(onTodo, "Saving…"));
-  const box = el("div", { class: "reply" }, status, el("div", { class: "follow" }, input, el("div", { class: "foot-buttons" }, todo, send)));
+  const box = el("div", { class: "reply" }, status, strip, el("div", { class: "follow" }, input, el("div", { class: "foot-buttons" }, todo, send)));
   const c = { box, input, send };
   composers.set(key, c);
   return c;
@@ -447,8 +479,8 @@ function threadComposer(t) {
   const c = composer(t.id, {
     placeholder: "Follow up… (⌘↵)",
     // Look the thread up at send time: reloads replace the thread object.
-    onSend: (text) => sendFollowUp(threads.get(t.id), text).then(() => scrollToBox(c)),
-    onTodo: (text) => postAccepted(`threads/${t.id}/todos`, { text }).then(() => scrollToBox(c)),
+    onSend: (text, images, urls) => sendFollowUp(threads.get(t.id), text, images, urls).then(() => scrollToBox(c)),
+    onTodo: (text, images) => postAccepted(`threads/${t.id}/todos`, { text, images }).then(() => scrollToBox(c)),
   });
   if (!c.wired) {
     c.wired = true;
@@ -458,9 +490,10 @@ function threadComposer(t) {
 }
 
 // The question joins the thread once the server has accepted it; the answer then streams in below it.
-async function sendFollowUp(t, text) {
-  await postAccepted(`threads/${t.id}/messages`, { text });
-  t.messages.push({ role: "user", text });
+// `urls` shows the pasted images until the thread reloads with the saved files.
+async function sendFollowUp(t, text, images = [], urls = []) {
+  await postAccepted(`threads/${t.id}/messages`, { text, images });
+  t.messages.push({ role: "user", text: text || "(image)", images: urls });
   t.status = "running";
   t.error = null;
   renderThread(t);
@@ -583,7 +616,7 @@ function renderDraft() {
       placeholder: "Ask a question about this… (⌘↵)",
       onSend: askDraft,
       // This creates the thread holding just the TODO, without asking the model.
-      onTodo: (text) => postAccepted("threads", { anchor, todo: text }),
+      onTodo: (text, images) => postAccepted("threads", { anchor, todo: text || "(image)", images }),
     }).box,
   );
   $("#margin-pop .pop-cards").append(card);
@@ -592,9 +625,9 @@ function renderDraft() {
   $("#margin-pop").hidden = false;
 }
 
-async function askDraft(question) {
+async function askDraft(question, images) {
   window.getSelection().removeAllRanges();
-  await postAccepted("threads", { anchor: draft.anchor, question });
+  await postAccepted("threads", { anchor: draft.anchor, question, images });
 }
 
 document.addEventListener("mouseup", (e) => {
@@ -633,6 +666,8 @@ function renderMessage(m) {
   if (m.role === "user") {
     const div = el("div", { class: "msg user" });
     div.innerHTML = mdUser.render(m.text);
+    const strip = imageStrip(m.images);
+    if (strip) div.append(strip);
     return div;
   }
   const div = el("div", { class: "msg assistant" });
@@ -837,6 +872,8 @@ function todoCard(todo) {
   const view = () => {
     const body = el("div", { class: "todo-text" });
     body.innerHTML = mdUser.render(todo.text);
+    const strip = imageStrip(todo.images);
+    if (strip) body.append(strip);
     card.replaceChildren(
       el(
         "div",

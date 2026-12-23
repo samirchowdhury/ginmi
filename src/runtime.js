@@ -1,7 +1,7 @@
 // Per-workspace runtime: pi RPC threads, seeding, digests, decisions, and telemetry.
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline";
@@ -18,6 +18,10 @@ const readJsonl = (file) =>
     : [];
 const textOf = (content) =>
   typeof content === "string" ? content : content.filter((c) => c.type === "text").map((c) => c.text).join("");
+// Pasted images are saved as `<prefix>-<n>.<ext>`: prefix `<thread>-m<i>` for the thread's i-th user message
+// (0-based, matching the session file) and `<thread>-todo-<todo>` for a TODO.
+const IMAGE_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+export const imagesOf = (dir, prefix) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith(`${prefix}-`)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) : []);
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + " …" : s);
 const describeAnchor = (a) =>
   a.kind === "diagram" ? `diagram node "${a.label}"` : a.kind === "general" ? "the whole review" : a.kind === "item" ? "the whole item" : `"${clip(a.quote, 200)}"`;
@@ -240,17 +244,20 @@ export class Runtime {
       cache_hit_ratio: prompt ? usage.cacheRead / prompt : null,
     });
     if (!aborted && run.answer) {
-      appendFileSync(this.p.summaries, JSON.stringify({ thread: tid, anchor: t.anchor, question: run.question, answer: run.answer }) + "\n");
+      // Later threads see only a note that images were attached, keeping their shared prefix small and cacheable.
+      const question = run.images ? `${run.question} (${run.images} image${run.images > 1 ? "s" : ""} attached)` : run.question;
+      appendFileSync(this.p.summaries, JSON.stringify({ thread: tid, anchor: t.anchor, question, answer: run.answer }) + "\n");
     }
   }
 
-  async #prompt(tid, message, question) {
+  async #prompt(tid, message, question, images = []) {
     const t = this.threads.get(tid);
     clearTimeout(t.idleTimer);
+    this.#saveImages(`${tid}-m${this.#userMessageCount(tid)}`, images);
     t.status = "running";
-    t.run = { start: Date.now(), ttft: null, question, answer: "", requests: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+    t.run = { start: Date.now(), ttft: null, question, images: images.length, answer: "", requests: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
     this.#broadcast({ type: "thread_status", thread: tid, status: "running" });
-    const r = await this.#ensureProc(tid).send({ type: "prompt", message });
+    const r = await this.#ensureProc(tid).send({ type: "prompt", message, images: images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })) });
     if (!r.success) {
       t.status = "error";
       t.run = null;
@@ -271,8 +278,26 @@ export class Runtime {
     return `${where}\n\nQuestion: ${question}`;
   }
 
+  #userMessageCount(tid) {
+    return readJsonl(this.#sessionFile(tid)).filter((e) => e.type === "message" && e.message.role === "user").length;
+  }
+
+  // Write pasted images (base64) under the given prefix, replacing any left by a prompt that never reached the session.
+  #saveImages(prefix, images) {
+    mkdirSync(this.p.images, { recursive: true });
+    for (const f of imagesOf(this.p.images, prefix)) rmSync(join(this.p.images, f));
+    return images.map(({ data, mimeType }, i) => {
+      if (!IMAGE_EXT[mimeType]) throw new Error(`Unsupported image type ${mimeType}`);
+      const name = `${prefix}-${i + 1}.${IMAGE_EXT[mimeType]}`;
+      writeFileSync(join(this.p.images, name), Buffer.from(data, "base64"));
+      return name;
+    });
+  }
+
   // With `todo`, the thread is created holding only that TODO and the model is not asked anything.
-  async createThread(anchor, question, { todo } = {}) {
+  // A question may be only images; it is then recorded as "(image)".
+  async createThread(anchor, question, { todo, images = [] } = {}) {
+    if (!todo && !question) question = "(image)";
     await this.baseReady;
     const tid = randomUUID().slice(0, 8);
     const full = { ...anchor, thread: tid, question: question ?? null, created: new Date().toISOString() };
@@ -281,15 +306,16 @@ export class Runtime {
     this.threads.set(tid, { anchor: full, proc: null, status: "idle", run: null });
     this.#broadcast({ type: "thread_created", thread: this.#threadView(tid) });
     if (todo) {
-      this.addTodo(tid, todo);
+      this.addTodo(tid, todo, images);
       return tid;
     }
     this.#telemetry("question", { thread: tid, item: anchor.item, anchor_kind: anchor.kind, quote: anchor.quote ?? anchor.label, question, follow_up: false });
-    await this.#prompt(tid, this.#anchoredPrompt(full, question), question);
+    await this.#prompt(tid, this.#anchoredPrompt(full, question), question, images);
     return tid;
   }
 
-  async followUp(tid, text) {
+  async followUp(tid, text, images = []) {
+    text ||= "(image)";
     const t = this.threads.get(tid);
     if (!t) throw new Error(`No thread ${tid}`);
     if (t.status === "running") throw new Error("Thread is still answering");
@@ -298,10 +324,10 @@ export class Runtime {
       t.anchor.question = text;
       writeFileSync(join(this.p.threads, `${tid}.anchor.json`), JSON.stringify(t.anchor, null, 2));
       this.#telemetry("question", { thread: tid, item: t.anchor.item, anchor_kind: t.anchor.kind, quote: t.anchor.quote ?? t.anchor.label, question: text, follow_up: false });
-      return this.#prompt(tid, this.#anchoredPrompt(t.anchor, text), text);
+      return this.#prompt(tid, this.#anchoredPrompt(t.anchor, text), text, images);
     }
     this.#telemetry("question", { thread: tid, item: t.anchor.item, question: text, follow_up: true });
-    await this.#prompt(tid, text, text);
+    await this.#prompt(tid, text, text, images);
   }
 
   // Move the thread's files to ginmi/trash (recoverable by hand) and drop its digests so later threads don't see it.
@@ -337,11 +363,13 @@ export class Runtime {
     const t = this.threads.get(tid);
     const messages = [];
     let firstUser = true;
+    let userIndex = 0;
     for (const e of readJsonl(this.#sessionFile(tid))) {
       if (e.type !== "message") continue;
       const msg = e.message;
       if (msg.role === "user") {
-        messages.push({ role: "user", text: firstUser ? t.anchor.question : textOf(msg.content) });
+        const images = imagesOf(this.p.images, `${tid}-m${userIndex++}`);
+        messages.push({ role: "user", text: firstUser ? t.anchor.question : textOf(msg.content), images });
         firstUser = false;
       } else if (msg.role === "assistant") {
         const tools = msg.content.filter((c) => c.type === "toolCall").map((c) => ({ name: c.name, args: c.arguments }));
@@ -381,11 +409,13 @@ export class Runtime {
     this.#broadcast({ type: "todos", todos });
   }
 
-  addTodo(tid, text) {
+  // A TODO may be only images; its text is then "(image)".
+  addTodo(tid, text, images = []) {
     const t = this.threads.get(tid);
     if (!t) throw new Error(`No thread ${tid}`);
     const now = new Date().toISOString();
-    const todo = { id: randomUUID().slice(0, 8), thread: tid, item: t.anchor.item, text, created: now, updated: now };
+    const id = randomUUID().slice(0, 8);
+    const todo = { id, thread: tid, item: t.anchor.item, text: text || "(image)", images: this.#saveImages(`${tid}-todo-${id}`, images), created: now, updated: now };
     this.#saveTodos([...this.todos(), todo]);
     this.#telemetry("todo_add", { todo: todo.id, thread: tid, item: todo.item, text });
     return todo;

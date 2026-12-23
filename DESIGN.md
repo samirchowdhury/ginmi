@@ -136,6 +136,9 @@ A normal scrolling page with a fixed template, not per-review generated HTML.
 - Live updates arrive over one server-sent events (SSE) stream, `/api/events`, carrying every review's events tagged with its review ID.
   A SharedWorker owns that stream and forwards each tab only its review's events, so the browser holds one long-lived connection however many tabs are open; Chrome allows only 6 per host, and a tab per stream would leave new requests queued indefinitely.
   On every (re)connect, each tab reloads its state so events missed while disconnected are not lost.
+- Screenshots pasted into a reply box attach to the question or TODO, and a message may be only images.
+  The server saves them as `ginmi/images/<thread>-m<i>-<n>.<ext>` (the thread's i-th user message) or `<thread>-todo-<todo>-<n>.<ext>` and passes question images to pi, so the model also sees them in follow-ups.
+  The feedback handoff lists the image paths for the agent; digests for later threads only note how many images were attached.
 - A question or TODO stays in its reply box until the server accepts it.
   If the server has not responded within 15 s (no limit while the agent warms up), the box shows an error and keeps the text.
 
@@ -158,6 +161,7 @@ All state lives in the workspace, so `ginmi open <workspace>` restores the page:
     threads/<id>.jsonl   # harness session per thread
     threads/<id>.anchor.json
     events.jsonl         # telemetry
+    images/              # pasted screenshots
 ```
 
 ## Telemetry

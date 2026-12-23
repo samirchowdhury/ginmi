@@ -1,6 +1,7 @@
 // `ginmi feedback`: a Markdown handoff of the user's decisions and threads, with instructions for an agent.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { imagesOf } from "./runtime.js";
 import { paths, readManifest } from "./workspace.js";
 
 const readJsonl = (file) =>
@@ -8,14 +9,18 @@ const readJsonl = (file) =>
 const textOf = (content) =>
   typeof content === "string" ? content : content.filter((c) => c.type === "text").map((c) => c.text).join("");
 const quote = (s) => s.trim().replace(/\n/g, "\n> ");
+const imageLines = (files, indent = "") => (files?.length ? [`${indent}Images the user pasted (open them to see):`, ...files.map((f) => `${indent}- \`${f}\``), ""] : []);
 
-// One entry per exchange: the user's message and the final answer text of that turn.
-function exchanges(sessionFile, firstQuestion) {
+// One entry per exchange: the user's message, its pasted image files, and the final answer text of that turn.
+function exchanges(sessionFile, firstQuestion, imageDir, tid) {
   const out = [];
   for (const e of readJsonl(sessionFile)) {
     if (e.type !== "message") continue;
     const msg = e.message;
-    if (msg.role === "user") out.push({ question: out.length ? textOf(msg.content) : firstQuestion, answer: "" });
+    if (msg.role === "user") {
+      const images = imagesOf(imageDir, `${tid}-m${out.length}`).map((f) => join(imageDir, f));
+      out.push({ question: out.length ? textOf(msg.content) : firstQuestion, images, answer: "" });
+    }
     else if (msg.role === "assistant" && out.length) {
       const text = textOf(msg.content);
       if (text) out.at(-1).answer = text;
@@ -76,6 +81,7 @@ export function feedbackHandoff(ws) {
     todos.forEach((x, i) => {
       const t = threads.find((t) => t.thread === x.thread);
       lines.push(`${i + 1}. Item ${x.item}, thread ${x.thread}${t ? ` (on ${where(t)})` : ""}:`, "", `   ${x.text.trim().replace(/\n/g, "\n   ")}`, "");
+      lines.push(...imageLines(x.images?.map((f) => join(p.images, f)), "   "));
     });
   }
 
@@ -84,10 +90,10 @@ export function feedbackHandoff(ws) {
       const where =
         t.kind === "diagram" ? `On diagram node "${t.label}":` : t.kind === "general" ? "On the review as a whole:" : t.kind === "item" ? "On the whole item:" : `On the text:\n> ${quote(t.quote)}`;
       lines.push(`#### Thread ${t.thread}`, "", where, "");
-      for (const x of exchanges(join(p.threads, `${t.thread}.jsonl`), t.question)) {
-        lines.push("**User:**", "", `> ${quote(x.question)}`, "", "**Answer:**", "", x.answer.trim() || "(no answer)", "");
+      for (const x of exchanges(join(p.threads, `${t.thread}.jsonl`), t.question, p.images, t.thread)) {
+        lines.push("**User:**", "", `> ${quote(x.question)}`, "", ...imageLines(x.images), "**Answer:**", "", x.answer.trim() || "(no answer)", "");
       }
-      for (const x of todos.filter((x) => x.thread === t.thread)) lines.push("**TODO from the user:**", "", `> ${quote(x.text)}`, "");
+      for (const x of todos.filter((x) => x.thread === t.thread)) lines.push("**TODO from the user:**", "", `> ${quote(x.text)}`, "", ...imageLines(x.images?.map((f) => join(p.images, f))));
     }
   };
 

@@ -36,6 +36,7 @@ export function paths(ws) {
     summaries: join(root, "ginmi", "summaries.jsonl"),
     decisions: join(root, "ginmi", "decisions.json"),
     todos: join(root, "ginmi", "todos.json"),
+    images: join(root, "ginmi", "images"),
     events: join(root, "ginmi", "events.jsonl"),
   };
 }
